@@ -31,6 +31,10 @@
             }
             .no-print { display: none !important; }
             .print-only { display: block !important; }
+            .print-month-header { break-after: avoid; page-break-after: avoid; }
+            .print-avoid-break { break-inside: avoid; page-break-inside: avoid; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
+            thead { display: table-header-group; }
         }
     </style>
 </head>
@@ -385,17 +389,15 @@
             const currentFormStats = monthlyData[formMonthKey] || { ms: 0, md: 0, total: 0 };
             const isFormMonthOverLimit = currentFormStats.total > 40;
 
-            // --- Datos filtrados para la vista previa del modal de impresión ---
+            // --- Datos filtrados y agrupados por mes para impresión ---
             const printModalPreview = useMemo(() => {
                 let filtered = [];
                 let periodLabel = '';
-                let isSingleMonth = false;
 
                 if (printMode === 'month') {
                     if (printMonth && monthlyData[printMonth]) {
                         filtered = monthlyData[printMonth].chronEntries;
                         periodLabel = formatMonth(printMonth);
-                        isSingleMonth = true;
                     }
                 } else {
                     if (printStartDate && printEndDate && printStartDate <= printEndDate) {
@@ -403,19 +405,41 @@
                             .filter(e => e.date >= printStartDate && e.date <= printEndDate)
                             .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
                         periodLabel = `${formatFullDate(printStartDate)} al ${formatFullDate(printEndDate)}`;
-                        isSingleMonth = printStartDate.slice(0, 7) === printEndDate.slice(0, 7);
                     }
                 }
 
+                // Agrupar cronológicamente por mes
+                const groupsMap = {};
+                filtered.forEach(entry => {
+                    const mk = entry.date.slice(0, 7);
+                    if (!groupsMap[mk]) groupsMap[mk] = [];
+                    groupsMap[mk].push(entry);
+                });
+
+                const monthGroups = Object.keys(groupsMap).sort().map(mk => {
+                    const list = groupsMap[mk];
+                    const gms = list.reduce((acc, e) => acc + e.ms, 0);
+                    const gmd = list.reduce((acc, e) => acc + e.md, 0);
+                    return {
+                        monthKey: mk,
+                        label: formatMonth(mk),
+                        entries: list,
+                        ms: gms,
+                        md: gmd,
+                        total: gms + gmd
+                    };
+                });
+
                 const ms = filtered.reduce((acc, e) => acc + e.ms, 0);
                 const md = filtered.reduce((acc, e) => acc + e.md, 0);
+
                 return {
                     entries: filtered,
+                    monthGroups,
                     ms,
                     md,
                     total: ms + md,
-                    periodLabel,
-                    isSingleMonth
+                    periodLabel
                 };
             }, [printMode, printMonth, printStartDate, printEndDate, monthlyData, entries]);
 
@@ -439,11 +463,11 @@
                 setActivePrintJob({
                     id: Date.now(),
                     entries: printModalPreview.entries,
+                    monthGroups: printModalPreview.monthGroups,
                     ms: printModalPreview.ms,
                     md: printModalPreview.md,
                     total: printModalPreview.total,
                     periodLabel: printModalPreview.periodLabel,
-                    isSingleMonth: printModalPreview.isSingleMonth,
                     includeService: printIncludeService
                 });
             };
@@ -633,6 +657,7 @@
             };
 
             const previewServiceBase = stripPartTag(formData.service.trim()) || 'Servicio';
+            const isMultiMonthPrint = activePrintJob && activePrintJob.monthGroups.length > 1;
 
             return (
                 <>
@@ -1132,8 +1157,13 @@
                                             {printModalPreview.entries.length === 0 ? (
                                                 <p className="font-semibold text-center">No hay registros en el período seleccionado.</p>
                                             ) : (
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span><strong>{printModalPreview.entries.length}</strong> {printModalPreview.entries.length === 1 ? 'registro' : 'registros'}</span>
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <span>
+                                                        <strong>{printModalPreview.entries.length}</strong> {printModalPreview.entries.length === 1 ? 'registro' : 'registros'}
+                                                        {printModalPreview.monthGroups.length > 1 && (
+                                                            <> ({printModalPreview.monthGroups.length} meses)</>
+                                                        )}
+                                                    </span>
                                                     <span className="font-bold text-slate-800">
                                                         MS: {printModalPreview.ms} • MD: {printModalPreview.md} • Total: {printModalPreview.total} mód.
                                                     </span>
@@ -1182,50 +1212,86 @@
                                 </div>
                             </div>
 
-                            <table className="w-full text-left border-collapse text-xs">
-                                <thead>
-                                    <tr className="bg-slate-100 border-y-2 border-slate-800 text-slate-800 uppercase">
-                                        <th className="py-2 px-3 font-bold">Fecha</th>
-                                        <th className="py-2 px-3 font-bold">Horario</th>
-                                        {activePrintJob.includeService && <th className="py-2 px-3 font-bold">Servicio / Detalle</th>}
-                                        <th className="py-2 px-3 font-bold text-center">MS</th>
-                                        <th className="py-2 px-3 font-bold text-center">MD</th>
-                                        <th className="py-2 px-3 font-bold text-center">Módulos</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-200">
-                                    {activePrintJob.entries.map((entry) => (
-                                        <tr key={`print-${entry.id}`}>
-                                            <td className="py-2 px-3 whitespace-nowrap font-medium">{formatFullDate(entry.date)}</td>
-                                            <td className="py-2 px-3 whitespace-nowrap font-mono">{entry.startTime} - {entry.endTime}</td>
-                                            {activePrintJob.includeService && <td className="py-2 px-3">{entry.service}</td>}
-                                            <td className="py-2 px-3 text-center font-semibold">{entry.ms || '-'}</td>
-                                            <td className="py-2 px-3 text-center font-semibold">{entry.md || '-'}</td>
-                                            <td className="py-2 px-3 text-center font-bold">{entry.ms + entry.md}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                                <tfoot>
-                                    <tr className="border-t-2 border-slate-800 bg-slate-100 font-extrabold text-sm">
-                                        <td colSpan={activePrintJob.includeService ? 3 : 2} className="py-2.5 px-3 uppercase">
-                                            Totales ({activePrintJob.entries.length} registros • {activePrintJob.total * 2} hs)
-                                        </td>
-                                        <td className="py-2.5 px-3 text-center">{activePrintJob.ms}</td>
-                                        <td className="py-2.5 px-3 text-center">{activePrintJob.md}</td>
-                                        <td className="py-2.5 px-3 text-center">{activePrintJob.total}</td>
-                                    </tr>
-                                </tfoot>
-                            </table>
+                            <div className="space-y-6">
+                                {activePrintJob.monthGroups.map((group) => (
+                                    <div key={`print-group-${group.monthKey}`}>
+                                        {/* Encabezado de mes (se destaca cuando hay más de un mes en el rango) */}
+                                        {isMultiMonthPrint && (
+                                            <div className="print-month-header flex items-center justify-between bg-slate-800 text-white px-3 py-1.5 rounded-t text-xs font-bold uppercase tracking-wide">
+                                                <span className="capitalize">{group.label}</span>
+                                                <span>{group.entries.length} {group.entries.length === 1 ? 'registro' : 'registros'} • {group.total * 2} hs</span>
+                                            </div>
+                                        )}
 
-                            <div className="mt-4 flex justify-between text-xs text-slate-600 border-t border-slate-300 pt-2">
-                                <span>Módulos simples (MS): <strong>{activePrintJob.ms}</strong> | Módulos dobles (MD): <strong>{activePrintJob.md}</strong></span>
-                                {activePrintJob.isSingleMonth && (
-                                    <span>
-                                        Base (hasta 40): <strong>{Math.min(activePrintJob.total, 40)}</strong>
-                                        {activePrintJob.total > 40 && <> | Excedente: <strong>{activePrintJob.total - 40}</strong></>}
-                                    </span>
-                                )}
+                                        <table className="w-full text-left border-collapse text-xs">
+                                            <thead>
+                                                <tr className={`bg-slate-100 border-b-2 border-slate-800 text-slate-800 uppercase ${isMultiMonthPrint ? '' : 'border-t-2'}`}>
+                                                    <th className="py-2 px-3 font-bold">Fecha</th>
+                                                    <th className="py-2 px-3 font-bold">Horario</th>
+                                                    {activePrintJob.includeService && <th className="py-2 px-3 font-bold">Servicio / Detalle</th>}
+                                                    <th className="py-2 px-3 font-bold text-center">MS</th>
+                                                    <th className="py-2 px-3 font-bold text-center">MD</th>
+                                                    <th className="py-2 px-3 font-bold text-center">Módulos</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-200">
+                                                {group.entries.map((entry) => (
+                                                    <tr key={`print-${entry.id}`}>
+                                                        <td className="py-2 px-3 whitespace-nowrap font-medium">{formatFullDate(entry.date)}</td>
+                                                        <td className="py-2 px-3 whitespace-nowrap font-mono">{entry.startTime} - {entry.endTime}</td>
+                                                        {activePrintJob.includeService && <td className="py-2 px-3">{entry.service}</td>}
+                                                        <td className="py-2 px-3 text-center font-semibold">{entry.ms || '-'}</td>
+                                                        <td className="py-2 px-3 text-center font-semibold">{entry.md || '-'}</td>
+                                                        <td className="py-2 px-3 text-center font-bold">{entry.ms + entry.md}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                            <tfoot>
+                                                <tr className="border-t-2 border-slate-800 bg-slate-100 font-extrabold text-xs">
+                                                    <td colSpan={activePrintJob.includeService ? 3 : 2} className="py-2 px-3 uppercase">
+                                                        {isMultiMonthPrint ? `Subtotal ${group.label}` : 'Totales'} ({group.entries.length} {group.entries.length === 1 ? 'registro' : 'registros'} • {group.total * 2} hs)
+                                                    </td>
+                                                    <td className="py-2 px-3 text-center">{group.ms}</td>
+                                                    <td className="py-2 px-3 text-center">{group.md}</td>
+                                                    <td className="py-2 px-3 text-center">{group.total}</td>
+                                                </tr>
+                                            </tfoot>
+                                        </table>
+
+                                        <div className="mt-1.5 flex justify-between text-[11px] text-slate-600 px-1">
+                                            <span>MS: <strong>{group.ms}</strong> | MD: <strong>{group.md}</strong></span>
+                                            <span>
+                                                Base (hasta 40): <strong>{Math.min(group.total, 40)}</strong>
+                                                {group.total > 40 && <> | Excedente: <strong>{group.total - 40}</strong></>}
+                                            </span>
+                                        </div>
+                                    </div>
+                                ))}
                             </div>
+
+                            {/* Total general cuando el rango abarca varios meses */}
+                            {isMultiMonthPrint && (
+                                <div className="print-avoid-break mt-6 border-2 border-slate-800 rounded-lg overflow-hidden">
+                                    <div className="bg-slate-800 text-white px-4 py-2 text-xs font-extrabold uppercase tracking-wide flex justify-between">
+                                        <span>Total General del Período ({activePrintJob.monthGroups.length} meses)</span>
+                                        <span>{activePrintJob.entries.length} registros • {activePrintJob.total * 2} hs</span>
+                                    </div>
+                                    <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50 text-center py-2.5">
+                                        <div>
+                                            <span className="block text-[10px] uppercase font-bold text-slate-500">Simples (MS)</span>
+                                            <span className="text-base font-extrabold text-slate-900">{activePrintJob.ms}</span>
+                                        </div>
+                                        <div>
+                                            <span className="block text-[10px] uppercase font-bold text-slate-500">Dobles (MD)</span>
+                                            <span className="text-base font-extrabold text-slate-900">{activePrintJob.md}</span>
+                                        </div>
+                                        <div>
+                                            <span className="block text-[10px] uppercase font-bold text-slate-500">Total Módulos</span>
+                                            <span className="text-base font-extrabold text-slate-900">{activePrintJob.total}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     )}
                 </>
